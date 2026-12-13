@@ -22,12 +22,24 @@ export function secondsToFrame(seconds: number, fps: number): number {
 }
 
 /**
- * Convert a frame number to a timecode string "HH:MM:SS:FF".
+ * Frames per timecode second: the nominal whole rate (29.97 → 30, 23.976 → 24).
+ * Non-drop-frame timecode, so every field stays a whole number and frame ↔
+ * timecode round-trips exactly at fractional rates (TASK-277).
+ */
+function timecodeBase(fps: number): number {
+  const base = Math.round(fps);
+  if (!Number.isFinite(base) || base < 1) throw new Error(`Invalid frame rate: ${fps}`);
+  return base;
+}
+
+/**
+ * Convert a frame number to a timecode string "HH:MM:SS:FF" (non-drop-frame).
  */
 export function framesToTimecode(frame: number, fps: number): string {
+  const base = timecodeBase(fps);
   const totalFrames = Math.max(0, Math.floor(frame));
-  const ff = totalFrames % fps;
-  const totalSeconds = Math.floor(totalFrames / fps);
+  const ff = totalFrames % base;
+  const totalSeconds = Math.floor(totalFrames / base);
   const ss = totalSeconds % 60;
   const totalMinutes = Math.floor(totalSeconds / 60);
   const mm = totalMinutes % 60;
@@ -45,12 +57,16 @@ export function framesToTimecode(frame: number, fps: number): string {
  * Parse a timecode string "HH:MM:SS:FF" back to a frame number.
  */
 export function timecodeToFrames(timecode: string, fps: number): number {
+  const base = timecodeBase(fps);
   const parts = timecode.split(':');
-  if (parts.length !== 4) {
+  if (parts.length !== 4 || parts.some((part) => !/^\d+$/.test(part))) {
     throw new Error(`Invalid timecode format: "${timecode}" — expected "HH:MM:SS:FF"`);
   }
   const [hh, mm, ss, ff] = parts.map(Number) as [number, number, number, number];
-  return hh * 3600 * fps + mm * 60 * fps + ss * fps + ff;
+  if (mm > 59 || ss > 59 || ff >= base) {
+    throw new Error(`Invalid timecode "${timecode}": minutes and seconds go up to 59, frames up to ${base - 1}`);
+  }
+  return ((hh * 60 + mm) * 60 + ss) * base + ff;
 }
 
 /**

@@ -404,6 +404,9 @@ test('export mode validation accepts planned modes and rejects unknown modes', (
   assert.equal(normalizeExportScope(), 'timeline');
   assert.equal(normalizeExportScope('used-content'), 'used-content');
   assert.throws(() => normalizeExportScope('selection'), /Unsupported export scope/);
+  // TASK-277: the selected-range contract exists, but until the clipping export job
+  // (TASK-279) ships, main must refuse it instead of silently exporting the whole timeline.
+  assert.throws(() => normalizeExportScope('selected-range'), /Unsupported export scope/);
 });
 
 test('experimental headless export mode reports a composition plan and falls back to ffmpeg styled', async () => {
