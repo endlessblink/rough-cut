@@ -172,7 +172,7 @@ export function fillerCutSuggestions(project, fps) {
       id: `ai-filler-${stamp}-${i}`,
       startFrame: Math.round(cut.startFrame * scale),
       endFrame: Math.round(cut.endFrame * scale),
-      rationale: `Filler word "${said}" — cut it.`,
+      rationale: `Sounds like a filler ("${said}") — cut it if it adds nothing.`,
     };
   });
 }

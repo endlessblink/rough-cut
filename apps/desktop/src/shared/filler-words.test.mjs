@@ -30,6 +30,11 @@ test('each filler becomes one cut on its own frames; neighbouring fillers join i
   ]);
 });
 
+test('a real word between two fillers is never cut with them, however short', () => {
+  const cuts = detectFillerCuts([w('um', 0, 10), w('I', 11, 14), w('uh', 15, 25), w('אממ', 100, 110), w('ו', 111, 113), w('אה', 114, 120)], { fps: 30 });
+  assert.deepEqual(cuts.map((c) => [c.startFrame, c.endFrame]), [[0, 10], [15, 25], [100, 110], [114, 120]]);
+});
+
 test('fillers further apart than a short pause stay separate cuts', () => {
   const cuts = detectFillerCuts([w('um', 0, 10), w('uh', 40, 50)], { fps: 30 });
   assert.equal(cuts.length, 2);

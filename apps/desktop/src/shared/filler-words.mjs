@@ -32,13 +32,21 @@ export function isFillerWord(word) {
 export function detectFillerCuts(words, { fps = 30 } = {}) {
   const rate = Number.isFinite(fps) && fps > 0 ? fps : 30;
   const joinGap = Math.round(JOIN_GAP_SEC * rate);
-  const fillers = (Array.isArray(words) ? words : [])
-    .filter((item) => item && Number.isFinite(item.startFrame) && Number.isFinite(item.endFrame) && item.endFrame > item.startFrame && isFillerWord(item.word))
+  const spoken = (Array.isArray(words) ? words : [])
+    .filter((item) => item && Number.isFinite(item.startFrame) && Number.isFinite(item.endFrame) && item.endFrame > item.startFrame)
     .sort((a, b) => a.startFrame - b.startFrame);
   const cuts = [];
-  for (const item of fillers) {
+  // Fillers join only when they follow each other directly: a real word between them ("um, I, uh") is never cut.
+  let previousWasFiller = false;
+  for (const item of spoken) {
+    if (!isFillerWord(item.word)) {
+      previousWasFiller = false;
+      continue;
+    }
     const last = cuts[cuts.length - 1];
-    if (last && item.startFrame - last.endFrame <= joinGap) {
+    const join = previousWasFiller && last && item.startFrame - last.endFrame <= joinGap;
+    previousWasFiller = true;
+    if (join) {
       last.endFrame = Math.max(last.endFrame, item.endFrame);
       last.words.push(item.word);
     } else {

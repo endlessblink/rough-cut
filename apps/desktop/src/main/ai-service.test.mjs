@@ -69,7 +69,7 @@ test('filler words in the transcript are offered as cuts, at the analysis frame 
     silenceCuts: [{ startFrame: 1400, endFrame: 1530, silenceSec: 4.3 }], ask });
   const cuts = result.suggestions.filter((s) => s.kind === 'cut-range');
   assert.deepEqual(cuts.map((c) => [c.startFrame, c.endFrame]), [[1400, 1530], [60, 120], [3000, 3100]]);
-  assert.match(cuts[1].rationale, /Filler word "um"/);
+  assert.match(cuts[1].rationale, /Sounds like a filler \("um"\)/);
 });
 
 test('without a transcript the analysis is exactly as before', async () => {
