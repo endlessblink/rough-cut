@@ -59,6 +59,31 @@ test('the export keeps its result as it was unless subtitle files are asked for,
   }
 });
 
+test('caption text can never break the file: an arrow line, and & / < in WebVTT', () => {
+  const tricky = [{ id: 'x', startFrame: 0, endFrame: 30, text: '-->\na --> b & c < d' }];
+  const srt = buildCaptionsSrt(tricky, { fps: 30 });
+  const vtt = buildCaptionsVtt(tricky, { fps: 30 });
+  for (const file of [srt, vtt]) assert.equal(file.match(/-->/g).length, 1, file);
+  assert.match(vtt, /a -- > b &amp; c &lt; d/);
+  assert.match(srt, /a -- > b & c < d/);
+});
+
+test('each Hebrew line is embedded right-to-left on its own (a line break ends the embedding)', () => {
+  const two = [{ id: 'x', startFrame: 0, endFrame: 30, text: 'שורה אחת\nשורה two' }];
+  assert.match(buildCaptionsSrt(two, { fps: 30 }), /\n‫שורה אחת‬\n‫שורה two‬\n/);
+  assert.match(buildCaptionsVtt([{ id: 'y', startFrame: 0, endFrame: 30, text: 'English\nעברית' }], { fps: 30 }), /\nEnglish\n‫עברית‬\n/);
+});
+
+test('fractional frame rates: 29.97 keeps millisecond times and lines never overlap', () => {
+  const fps = 30000 / 1001;
+  const srt = buildCaptionsSrt([
+    { id: 'a', startFrame: 0, endFrame: 899, text: 'one' },
+    { id: 'b', startFrame: 899, endFrame: 1798, text: 'two' },
+  ], { fps });
+  assert.match(srt, /00:00:00,000 --> 00:00:29,997\none/);
+  assert.match(srt, /00:00:29,997 --> 00:00:59,993\ntwo/);
+});
+
 test('the files sit beside the export under its name', () => {
   assert.equal(captionFilePath('/x/My video.mp4', 'srt'), '/x/My video.srt');
   assert.equal(captionFilePath('/x/clip', 'vtt'), '/x/clip.vtt');

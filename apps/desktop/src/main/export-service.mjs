@@ -176,7 +176,8 @@ async function exportProjectToMp4WithCaptions(options = {}) {
     console.error('[export] the captions could not be added; the export has none', error);
     await rename(working, outputPath);
     onProgress({ phase: 'complete', progress: 1 });
-    return { ...core, outputPath, captionCount: 0, captionError: String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 300) };
+    // The video has no burned-in lines, so the subtitle files are the only captions: still write them.
+    return attachCaptionFiles({ ...core, outputPath, captionCount: 0, captionError: String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 300) }, { outputPath, plan, formats: options.captionFiles });
   }
 }
 

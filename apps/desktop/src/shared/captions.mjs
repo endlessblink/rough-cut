@@ -393,18 +393,22 @@ function subtitleTime(frame, fps, separator) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}${separator}${String(ms).padStart(3, '0')}`;
 }
 
-function subtitleText(text) {
+function subtitleText(text, { vtt = false } = {}) {
   // A blank line would end the cue early in both formats; keep real line breaks only.
-  const clean = String(text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n');
-  // Same right-to-left embedding as the burned-in captions, so players order Hebrew lines correctly.
-  return captionTextDirection(clean) === 'rtl' ? `‫${clean}‬` : clean;
+  return String(text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    // "-->" in a cue's text reads as a new timing line; WebVTT also reads & and < as markup.
+    let safe = vtt ? line.replace(/&/g, '&amp;').replace(/</g, '&lt;') : line;
+    safe = safe.replace(/-->/g, '-- >');
+    // Right-to-left embedding as in the burned-in captions, per line: a line break ends an embedding.
+    return captionTextDirection(safe) === 'rtl' ? `‫${safe}‬` : safe;
+  }).join('\n');
 }
 
-function subtitleCues(cues, fps) {
+function subtitleCues(cues, fps, options) {
   const rate = Number.isFinite(fps) && fps > 0 ? fps : 30;
   return (Array.isArray(cues) ? cues : [])
     .filter((cue) => cue && typeof cue.text === 'string' && cue.text.trim() && Number.isFinite(cue.startFrame) && Number.isFinite(cue.endFrame) && cue.endFrame > cue.startFrame)
-    .map((cue) => ({ start: cue.startFrame, end: cue.endFrame, text: subtitleText(cue.text), rate }));
+    .map((cue) => ({ start: cue.startFrame, end: cue.endFrame, text: subtitleText(cue.text, options), rate }));
 }
 
 /** SubRip (.srt) text: numbered cues, HH:MM:SS,mmm times. `cues` are in TIMELINE frames. */
@@ -416,7 +420,7 @@ export function buildCaptionsSrt(cues, { fps = 30 } = {}) {
 
 /** WebVTT (.vtt) text: WEBVTT header, HH:MM:SS.mmm times. `cues` are in TIMELINE frames. */
 export function buildCaptionsVtt(cues, { fps = 30 } = {}) {
-  return `WEBVTT\n\n${subtitleCues(cues, fps)
+  return `WEBVTT\n\n${subtitleCues(cues, fps, { vtt: true })
     .map((cue) => `${subtitleTime(cue.start, cue.rate, '.')} --> ${subtitleTime(cue.end, cue.rate, '.')}\n${cue.text}\n\n`)
     .join('')}`;
 }
