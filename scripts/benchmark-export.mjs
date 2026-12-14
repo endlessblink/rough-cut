@@ -339,6 +339,8 @@ async function runBenchmarkCase(benchmarkCase) {
     profileRole: benchmarkCase.profileRole ?? null,
     compareTo: benchmarkCase.compareTo ?? null,
     fastPath: exportResult.fastPath ?? null,
+    // TASK-115: cursor / zoom / crop-pan layer build time, and which were skipped for having nothing to draw.
+    layerTimings: exportResult.layerTimings ?? null,
     experimentalBackend: exportResult.experimentalBackend ?? null,
     fallback: exportResult.fallback ?? null,
     fallbackActive: exportResult.fallback?.active ?? null,

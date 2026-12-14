@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getPrimaryRecording } from './project-files.mjs';
 import { probeCameraMediaTiming, probeVideoStreamStartOffsets } from './media-probe.mjs';
 import { buildScreenCropTrack, createCropPanSendcmdLayer, createZoomSendcmdLayer } from './zoom-sendcmd.mjs';
+import { buildOverlayLayers } from './overlay-layers.mjs';
 import { prerenderZoomedClipSegments } from './clip-zoom-export.mjs';
 import { clipOverlaysOnTimeline } from '../shared/clip-overlays.mjs';
 import { HEADLESS_EXPORT_BACKEND, attemptExperimentalHeadlessRender } from './headless-export-renderer.mjs';
@@ -752,7 +753,7 @@ export async function exportStyledProjectToMp4({
       .map((marker) => ({ ...marker, startFrame: cutRemap.mapFrame(marker.startFrame), endFrame: cutRemap.mapFrame(marker.endFrame) }))
       .filter((marker) => marker.endFrame > marker.startFrame)
     : recording.zoomMarkers;
-  const cursorLayer = await createCursorSubtitleLayer({
+  const buildCursorLayer = () => createCursorSubtitleLayer({
     cursorEvents: cutAwareCursorEvents,
     width: recording.width,
     height: recording.height,
@@ -789,7 +790,7 @@ export async function exportStyledProjectToMp4({
       sourceOut: (recording.sourceIn ?? 0) + exportTotalFrames,
     }],
   });
-  const zoomLayer = await createZoomSendcmdLayer({
+  const buildZoomLayer = () => createZoomSendcmdLayer({
     markers: Array.isArray(cutAwareZoomMarkers) ? cutAwareZoomMarkers : [],
     cursorEvents: cutAwareCursorEvents,
     sourceWidth: recording.width,
@@ -801,8 +802,8 @@ export async function exportStyledProjectToMp4({
     viewportAt: screenCropTrack ? (frame) => screenCropTrack[Math.min(frame, screenCropTrack.length - 1)] : null,
   });
   // Without a zoom the moving crop drives the crop filter on its own.
-  const cropPanLayer = screenCropTrack && !zoomLayer
-    ? await createCropPanSendcmdLayer(screenCropTrack, recording.fps, {
+  const buildCropPanLayer = (built) => (screenCropTrack && !built.zoom
+    ? createCropPanSendcmdLayer(screenCropTrack, recording.fps, {
         sourceWidth: recording.width,
         sourceHeight: recording.height,
         renderSize: resolveStyledScreenRenderSize({
@@ -815,7 +816,13 @@ export async function exportStyledProjectToMp4({
           sourceHeight: recording.height,
         }),
       })
-    : null;
+    : null);
+  let useSimpleFastPath = false;
+  let clipZoomPieces = null;
+  // Each layer timed on its own and skipped without data (TASK-115); every way out below removes their temp files.
+  const overlay = await buildOverlayLayers({ cursor: buildCursorLayer, zoom: buildZoomLayer, cropPan: buildCropPanLayer });
+  const { cursor: cursorLayer, zoom: zoomLayer, cropPan: cropPanLayer } = overlay.layers;
+  try {
   const sourceHasAudio = await sourceHasAudioStream(recording.filePath, signal);
   const plannedAudioSegments = Array.isArray(recording.timelineAudioSegments) ? recording.timelineAudioSegments : recording.timelineSegments;
   // A recording without sound can still carry an inserted clip's or a pickup's.
@@ -832,9 +839,6 @@ export async function exportStyledProjectToMp4({
   const cameraMediaTiming = recording.camera?.cameraClockVersion === 1 && recording.camera?.filePath
     ? await probeCameraMediaTiming(recording.camera.filePath, { runner: (command, args) => run(command, args, { signal }) }).catch(() => null)
     : null;
-  let useSimpleFastPath = false;
-  let clipZoomPieces = null;
-  try {
     const fps = Number.isFinite(recording.fps) && recording.fps > 0 ? recording.fps : 30;
     // Zooms on added clips: those spans are rendered zoomed first, then used as is.
     clipZoomPieces = await prerenderZoomedClipSegments({
@@ -967,9 +971,7 @@ export async function exportStyledProjectToMp4({
       throw new Error(`Styled export failed: ${result.stderr.trim()}`);
     }
   } finally {
-    if (cursorLayer) await cursorLayer.cleanup();
-    if (zoomLayer) await zoomLayer.cleanup();
-    if (cropPanLayer) await cropPanLayer.cleanup();
+    await overlay.cleanup();
     if (clipZoomPieces) await clipZoomPieces.cleanup();
   }
   const exported = await stat(outputPath);
@@ -981,6 +983,7 @@ export async function exportStyledProjectToMp4({
     bytes: exported.size,
     byteEqualCandidate: false,
     fastPath: useSimpleFastPath ? 'simple-styled' : null,
+    layerTimings: overlay.timings,
   };
 }
 
