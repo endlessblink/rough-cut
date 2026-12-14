@@ -8,6 +8,7 @@ export * from './migrations.js';
 export * from './constants.js';
 export * from './crop-utils.js';
 export * from './frame-utils.js';
+export * from './export-range.js';
 export * from './library-utils.js';
 export * from './aspect-ratio.js';
 export * from './background-presets.js';
