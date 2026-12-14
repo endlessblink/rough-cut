@@ -151,6 +151,7 @@ import { EMPTY_EDIT_HISTORY, recordEdit, redoEdit, undoEdit, type EditHistory } 
 import { planWaveformTiles } from './waveform-tiles.mjs';
 import { contentWidthPx, resolvePixelsPerFrame, scrollLeftForPlayheadFollow, stepScrollLeftTowardTarget, zoomStep, MAX_PIXELS_PER_FRAME } from './timeline-viewport.mjs';
 import { isTypingTarget } from './keyboard.mjs';
+import { buildEditorDebugDump, isDebugDumpShortcut } from './debug-dump.mjs';
 
 declare global {
   interface Window {
@@ -165,6 +166,7 @@ declare global {
       setGraphicsStyle: (style: Record<string, unknown>) => Promise<any>;
       setWindowProfile: (profile: 'recording' | 'studio') => Promise<{ ok: boolean; profile?: string; bounds?: { x: number; y: number; width: number; height: number }; reason?: string }>;
       writePlaybackDebugReport: (report: Record<string, unknown>) => Promise<{ ok?: boolean; skipped?: boolean; path?: string; reason?: string }>;
+      saveDebugDump: (payload: { projectPath: string; dump: unknown }) => Promise<{ path: string }>;
       showItemInFolder: (path: string) => Promise<void>;
       getExportsDir: () => Promise<{ current: string; isDefault: boolean; defaultDir: string }>;
       chooseExportsDir: () => Promise<{ current: string; isDefault: boolean; defaultDir: string }>;
@@ -4551,6 +4553,33 @@ function ProjectPreview({
   const [graphicLayoutDraft, setGraphicLayoutDraft] = React.useState<{ id: string; layout: GraphicLayout } | null>(null);
   const graphicsStageRef = React.useRef<HTMLDivElement | null>(null);
   const [selectedFramingId, setSelectedFramingId] = React.useState<string | null>(null);
+  // TASK-228: Ctrl/Cmd+Shift+D saves what the editor holds right now beside the project (.roughcut-debug/).
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isDebugDumpShortcut(event) || !project?.path) return;
+      event.preventDefault();
+      void window.roughCut.saveDebugDump({ projectPath: project.path, dump: buildEditorDebugDump({
+        project,
+        currentTimeSec,
+        previewPlaying,
+        activeTool,
+        selection: {
+          screenClipIds: selectedScreenClipIds,
+          insertedClipId: selectedInsertedClipId,
+          inspector: inspectorSelection,
+          censorId: selectedCensorId,
+          captionId: selectedCaptionId,
+          graphicId: selectedGraphicId,
+          framingId: selectedFramingId,
+        },
+        playbackDebug: (window as unknown as Record<string, unknown>).__roughCutTimelinePlaybackDebug ?? null,
+      }) })
+        .then((saved) => console.info('[debug-dump] saved', saved?.path))
+        .catch((error) => console.error('[debug-dump] could not save', error));
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [project, currentTimeSec, previewPlaying, activeTool, selectedScreenClipIds, selectedInsertedClipId, inspectorSelection, selectedCensorId, selectedCaptionId, selectedGraphicId, selectedFramingId]);
   // Always the newest document, for handlers that await something slow before
   // writing. Following a censor takes tens of seconds, and the captured `project`
   // of the render that started it is stale by the time it finishes — writing that
