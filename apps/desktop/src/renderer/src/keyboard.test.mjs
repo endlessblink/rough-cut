@@ -49,3 +49,24 @@ test('the debug-dump shortcut fires on a Hebrew layout', async () => {
   const { isDebugDumpShortcut } = await import('./debug-dump.mjs');
   assert.equal(isDebugDumpShortcut({ key: 'ג', code: 'KeyD', ctrlKey: true, shiftKey: true, target: { tagName: 'DIV' } }), true);
 });
+
+test('on other Latin layouts the printed letter wins (AZERTY Ctrl+Z is code KeyW)', async () => {
+  const { shortcutLetter } = await import('./keyboard.mjs');
+  assert.equal(shortcutLetter({ key: 'z', code: 'KeyW' }), 'z');
+  assert.equal(shortcutLetter({ key: 'Z', code: 'KeyY' }), 'z');
+  assert.equal(shortcutLetter({ key: 'k', code: 'KeyV' }), 'k');
+});
+
+test('no renderer code compares event.key with a single letter directly', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const dir = new URL('./', import.meta.url);
+  const offenders = [];
+  for (const name of await readdir(dir, { recursive: true })) {
+    if (!/\.(tsx|ts|mjs)$/.test(name) || name.includes('.test.') || name === 'keyboard.mjs') continue;
+    const source = await readFile(new URL(name, dir), 'utf8');
+    source.split('\n').forEach((line, i) => {
+      if (/\.key\s*[!=]==?\s*['"][a-zA-Z]['"]|['"][a-zA-Z]['"]\s*[!=]==?\s*[\w.]*\.key\b/.test(line)) offenders.push(`${name}:${i + 1}`);
+    });
+  }
+  assert.deepEqual(offenders, []);
+});
