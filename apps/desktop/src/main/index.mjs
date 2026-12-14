@@ -1,17 +1,20 @@
+import { installSupportServices } from './support-services.mjs';
 import { installReleaseServices } from './release-services.mjs';
 import { configureBundledTools } from './bundled-tools.mjs';
+import { applyMacReleaseLaunchEnv } from './mac-app-bundle.mjs';
 import { runAppImageSandboxed, sandboxDisabledByArgs, shouldHandOffAppImage } from './linux-sandbox-permission.mjs';
 import { planTrayUpdate } from './recording-tray-policy.mjs';
-import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, screen, session, shell, systemPreferences, Tray } from 'electron';
 import { buildRegionSelectorHtml, parseRegionSelectorTitle, regionFromOverlayRect, removeRegionSelectorPage, writeRegionSelectorPage } from './region-selector.mjs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { IPC_CHANNELS } from '../shared/ipc-channels.mjs';
 import { isImportableMimeType, mimeForExtension } from '../shared/import-mime.mjs';
-import { exportProjectToMp4 } from './export-service.mjs';
+import { exportProjectToMp4, runCappedFfmpeg } from './export-service.mjs';
+import { buildTakeRemuxArgs, classifyInsertPick, createTakeWriter, describeInsertableVideo, devFeaturesEnabled, exportProjectForInsert, INSERTABLE_AUDIO_EXTENSIONS, INSERTABLE_VIDEO_EXTENSIONS, readAgentEditJournal, resolveAgentEditEntries } from './dev-media-service.mjs';
 import { verifyExportedFile } from './export-verify.mjs';
 import { createAppSettingsStore, defaultAppSettingsPath } from './app-settings-store.mjs';
 import { pickDirectory, pickSavePath } from './file-picker.mjs';
@@ -32,11 +35,13 @@ import {
   resolveReferencedVisualSource,
 } from './visual-discontinuity-service.mjs';
 import { remuxMkvSegmentsToMp4, remuxMkvToMp4 } from './remux-service.mjs';
-import { createRecordingSession, getPrimaryX11DisplayInfo } from './recording/recording-session.mjs';
+import { createRecordingSession, getPrimaryX11DisplayInfo, killOrphanedCaptureProcesses } from './recording/recording-session.mjs';
 import { startFfmpegAudioLevelProbe, startFfmpegCameraPreview } from './recording/ffmpeg-capture.mjs';
 import { listPulseAudioMicSources, listPulseAudioSystemAudioSources } from './recording/audio-sources.mjs';
 import { listV4l2CameraSources } from './recording/camera-sources.mjs';
 import { getRecordingPreflightStatus } from './recording/preflight.mjs';
+import { getPrimaryMacDisplayInfo, listAvfoundationCameraSources, listAvfoundationMicSources, listAvfoundationSystemAudioSources, macPrivacySettingsUrl, readMacPermissions, requestMacPermissions } from './recording/mac-devices.mjs';
+import { isUiohookAvailable } from './recording/uiohook-button-listener.mjs';
 import { isXdotoolAvailable, readCursorViaXdotool } from './recording/xdotool-cursor.mjs';
 import {
   getPrimaryWindowsDisplayInfo,
@@ -50,6 +55,7 @@ import { createRecordingTemplateOverridesStore, defaultRecordingTemplateOverride
 import { createAiAssetsStore, defaultAiAssetsRoot } from './ai-assets-store.mjs';
 import { registerAiAssetIpcHandlers } from './ai-assets-ipc.mjs';
 import { createStabilizationService } from './stabilization-service.mjs';
+import { createVoiceCleanService, isVoiceCleanSourcePath } from './voice-clean-service.mjs';
 import { createRecordingTranscriptionBridge } from './transcription-recording-bridge.mjs';
 import { generateGraphic } from './claude-graphics-service.mjs';
 import { typicalClaudeAnswerMs, resolveClaudeBinary } from './claude-cli.mjs';
@@ -94,6 +100,7 @@ import { translateCaptionLines } from './captions-translate-service.mjs';
 import { transcribeSpeechForCaptions } from './captions-speech-service.mjs';
 
 configureBundledTools({ resourcesPath: process.resourcesPath });
+applyMacReleaseLaunchEnv(process.env, { appPath: app.getAppPath() });
 // The AppImage launcher adds --no-sandbox on systems that block the sandbox (Ubuntu 24.04+).
 // Run the real app sandboxed instead (asking once for the system rule it needs); this never returns.
 if (shouldHandOffAppImage()) await runAppImageSandboxed();
@@ -261,6 +268,9 @@ const aiAssetsStore = createAiAssetsStore({
 const stabilizationService = createStabilizationService({
   cacheRoot: join(app.getPath('userData'), 'stabilization-cache'),
 });
+// Dev/local only until the ~5 GB Python env is packaged; see voice-clean-service.mjs.
+const voiceCleanService = createVoiceCleanService();
+app.on('will-quit', () => voiceCleanService.cancelAll());
 const recordingStopShortcut = 'CommandOrControl+Shift+R';
 const recordingRestartShortcut = 'CommandOrControl+Shift+N';
 let hiddenRecorderWindow = null;
@@ -275,8 +285,13 @@ let activeExportController = null;
 let activeCensorTrackController = null;
 const studioWindowBoundsById = new Map();
 function getPrimaryDisplayInfo() {
+  if (process.platform === 'darwin') return getPrimaryMacDisplayInfo(screen);
   return process.platform === 'win32' ? getPrimaryWindowsDisplayInfo(screen) : getPrimaryX11DisplayInfo(screen);
 }
+
+// Clean up any orphaned ffmpeg-capture processes from previous crashes (Bug 3).
+killOrphanedCaptureProcesses();
+
 const recordingSession = createRecordingSession({
   recordingsDir,
   markerPath,
@@ -292,6 +307,7 @@ const recordingSession = createRecordingSession({
       ? screen.dipToScreenPoint(screen.getCursorScreenPoint())
       : (process.platform === 'linux' ? readCursorViaXdotool() : null) ?? screen.getCursorScreenPoint(),
 });
+let transcriptionDiagnostics = { available: false, engine: null };
 const recordingTranscriptionBridgePromise = createTranscriptionRuntime({
   environment: process.env,
   userDataDir: app.getPath('userData'),
@@ -305,6 +321,7 @@ const recordingTranscriptionBridgePromise = createTranscriptionRuntime({
     }
   },
 }).then(async (runtime) => {
+  transcriptionDiagnostics = { available: runtime.available, engine: runtime.engine ?? null };
   const bridge = createRecordingTranscriptionBridge({
     service: runtime.service,
     fixtureDurationMs: runtime.fixtureDurationMs,
@@ -323,7 +340,7 @@ const recordingTranscriptionLifecycle = createRecordingTranscriptionLifecycle({
 });
 
 async function listCameraSources() {
-  const sources = process.platform === 'win32' ? await listDshowCameraSources() : await listV4l2CameraSources();
+  const sources = process.platform === 'win32' ? await listDshowCameraSources() : process.platform === 'darwin' ? await listAvfoundationCameraSources() : await listV4l2CameraSources();
   const smokeCameraPath = process.env.ROUGH_CUT_SMOKE_CAMERA_DEVICE_PATH;
   if (!smokeCameraPath) return sources;
   return [
@@ -337,7 +354,7 @@ async function listCameraSources() {
 }
 
 async function listMicSources() {
-  const sources = await (process.platform === 'win32' ? listDshowMicSources() : listPulseAudioMicSources()).catch(() => []);
+  const sources = await (process.platform === 'win32' ? listDshowMicSources() : process.platform === 'darwin' ? listAvfoundationMicSources() : listPulseAudioMicSources()).catch(() => []);
   const smokeMicSource = process.env.ROUGH_CUT_SMOKE_MIC_SOURCE;
   if (!smokeMicSource) return sources;
   return [
@@ -347,7 +364,7 @@ async function listMicSources() {
 }
 
 async function listSystemAudioSources() {
-  const sources = await (process.platform === 'win32' ? listDshowSystemAudioSources() : listPulseAudioSystemAudioSources()).catch(() => []);
+  const sources = await (process.platform === 'win32' ? listDshowSystemAudioSources() : process.platform === 'darwin' ? listAvfoundationSystemAudioSources() : listPulseAudioSystemAudioSources()).catch(() => []);
   const smokeSystemAudioSource = process.env.ROUGH_CUT_SMOKE_SYSTEM_AUDIO_SOURCE;
   if (!smokeSystemAudioSource) return sources;
   return [
@@ -1090,8 +1107,30 @@ ipcMain.handle(IPC_CHANNELS.RECORDING_GET_PREFLIGHT_STATUS, async (_event, optio
     systemAudioSources,
     cameraSources,
     options,
+    macPermissions: process.platform === 'darwin' ? await checkMacPermissions(options) : null,
   });
 });
+
+// Mac: the first check asks macOS for what the recording needs (mic/camera prompts; listing screens makes macOS
+// offer Screen Recording). If screen recording is refused, System Settings opens on that page once per run.
+let macScreenSettingsOpened = false;
+async function checkMacPermissions(options = {}) {
+  const permissions = await requestMacPermissions({ systemPreferences, desktopCapturer, needMic: Boolean(options.recordMic), needCamera: Boolean(options.recordCamera) }).catch(() => readMacPermissions(systemPreferences, isUiohookAvailable));
+  if (permissions.screen === 'denied' && !macScreenSettingsOpened && !process.env.ROUGH_CUT_UI_SMOKE_PROJECT_PATH) {
+    macScreenSettingsOpened = true;
+    void shell.openExternal(macPrivacySettingsUrl('screen')).catch(() => undefined);
+  }
+  return permissions;
+}
+
+ipcMain.handle(IPC_CHANNELS.RECORDING_OPEN_PERMISSION_SETTINGS, async (_event, permissionKind = 'screen') => {
+  if (process.platform === 'darwin') {
+    await shell.openExternal(macPrivacySettingsUrl(permissionKind)).catch(() => undefined);
+    return true;
+  }
+  return false;
+});
+
 ipcMain.handle(IPC_CHANNELS.RECORDING_START, async (event, options = {}) => {
   const senderWindow = BrowserWindow.fromWebContents(event.sender);
   const { hideWindowDuringRecording, ...recordingOptions } = options ?? {};
@@ -1256,6 +1295,78 @@ ipcMain.handle(IPC_CHANNELS.PROJECT_OPEN_PATH, async (_event, projectPath) => {
     throw err;
   }
 });
+// Dev-only features (docs/SPEC-dev-insert-and-camera-takes-2026-10-20.md). The
+// switch is read once at start: an env var from Noam's dock launcher or a file in
+// the app config folder. Public builds have neither, so these handlers never exist.
+const devFeaturesOn = devFeaturesEnabled({ userDataDir: app.getPath('userData') });
+ipcMain.handle(IPC_CHANNELS.DEV_FEATURES_STATUS, () => ({ enabled: devFeaturesOn }));
+if (devFeaturesOn) registerDevMediaHandlers();
+
+function registerDevMediaHandlers() {
+  console.info('[dev] dev features are on (add clips, camera takes)');
+  const takes = createTakeWriter();
+  ipcMain.handle(IPC_CHANNELS.DEV_INSERT_PICK, async (event) => {
+    const owner = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+    const result = await dialog.showOpenDialog(owner, {
+      title: 'Add clip at playhead',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Video, sound or Rough Cut project', extensions: [...INSERTABLE_VIDEO_EXTENSIONS, ...INSERTABLE_AUDIO_EXTENSIONS, 'roughcut'] },
+        { name: 'All files', extensions: ['*'] },
+      ],
+    });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const filePath = result.filePaths[0];
+    const kind = classifyInsertPick(filePath);
+    if (!kind) throw new Error('Pick a video, a sound file or a Rough Cut project.');
+    return { filePath, kind, name: basename(filePath) };
+  });
+  ipcMain.handle(IPC_CHANNELS.DEV_INSERT_PREPARE, async (event, payload) => {
+    const filePath = payload?.filePath;
+    const kind = classifyInsertPick(filePath);
+    if (!kind) throw new Error('Pick a video, a sound file or a Rough Cut project.');
+    if (kind === 'audio') return describeInsertableVideo(filePath, { projectFps: Number(payload?.projectFps) || 30, probe: probeImportedMedia, kind: 'audio' });
+    let videoPath = filePath;
+    if (kind === 'project') {
+      const targetProjectPath = validateProjectPath(payload?.projectPath, { allowedRoots: buildAllowedProjectRoots() });
+      videoPath = await exportProjectForInsert({
+        sourceProjectPath: filePath,
+        targetProjectPath,
+        openProject: openProjectFile,
+        exportProject: exportProjectToMp4,
+        onProgress: (progress) => event.sender.send(IPC_CHANNELS.DEV_INSERT_PROGRESS, progress),
+      });
+      if (!videoPath) return null;
+    }
+    return describeInsertableVideo(videoPath, { projectFps: Number(payload?.projectFps) || 30, probe: probeImportedMedia });
+  });
+  ipcMain.handle(IPC_CHANNELS.DEV_TAKE_BEGIN, async (_event, payload) => {
+    const projectPath = validateProjectPath(payload?.projectPath, { allowedRoots: buildAllowedProjectRoots() });
+    return takes.begin({ projectPath, kind: payload?.kind === 'voice' ? 'voice' : 'camera' });
+  });
+  ipcMain.handle(IPC_CHANNELS.DEV_TAKE_CHUNK, (_event, id, chunk) => takes.append(id, chunk));
+  ipcMain.handle(IPC_CHANNELS.DEV_TAKE_FINISH, async (_event, payload) => {
+    const finalPath = await takes.finish(payload?.id, {
+      remux: async (inputPath, outputPath) => {
+        const result = await runCappedFfmpeg(buildTakeRemuxArgs(inputPath, outputPath));
+        return result.code === 0;
+      },
+    });
+    return describeInsertableVideo(finalPath, { projectFps: Number(payload?.projectFps) || 30, probe: probeImportedMedia, kind: payload?.kind === 'voice' ? 'audio' : 'video' });
+  });
+  ipcMain.handle(IPC_CHANNELS.DEV_TAKE_CANCEL, (_event, id) => takes.cancel(id));
+  // Edits an agent made on its copy of the open project (rough-cut MCP), for Noam to
+  // take in one by one. Read from, and marked in, <project>.claude-edit.roughcut.edits.json.
+  ipcMain.handle(IPC_CHANNELS.DEV_AGENT_EDITS_GET, async (_event, payload) => {
+    const projectPath = validateProjectPath(payload?.projectPath, { allowedRoots: buildAllowedProjectRoots() });
+    return readAgentEditJournal(projectPath);
+  });
+  ipcMain.handle(IPC_CHANNELS.DEV_AGENT_EDITS_RESOLVE, async (_event, payload) => {
+    const projectPath = validateProjectPath(payload?.projectPath, { allowedRoots: buildAllowedProjectRoots() });
+    return resolveAgentEditEntries(projectPath, payload?.ids, payload?.resolution);
+  });
+}
+
 // Serialize concurrent saves per project path. The renderer can fire two
 // project:save calls in quick succession (e.g. autosave + manual save). The
 // atomic write in saveProjectFile uses a fixed `.tmp` suffix per path; two
@@ -1744,6 +1855,52 @@ ipcMain.handle(IPC_CHANNELS.STABILIZATION_PREPARE, async (event, payload = {}) =
     proxyUrl: toMediaUrl(result.proxyPath),
   };
 });
+async function voiceCleanSourceFrom(payload) {
+  const sourcePath = payload?.sourcePath;
+  if (!isVoiceCleanSourcePath(sourcePath)) return null;
+  try {
+    return (await stat(sourcePath)).isFile() ? sourcePath : null;
+  } catch {
+    return null;
+  }
+}
+function voiceCleanStatusPayload(status) {
+  return {
+    available: status.available,
+    reason: status.reason,
+    state: status.state,
+    phase: status.phase,
+    progress: status.progress,
+    cleanedMediaUrl: status.cleanedPath ? toMediaUrl(status.cleanedPath) : null,
+  };
+}
+ipcMain.handle(IPC_CHANNELS.VOICE_CLEAN_STATUS, async (_event, payload = {}) => {
+  const sourcePath = await voiceCleanSourceFrom(payload);
+  if (!sourcePath) {
+    const { available, reason } = await voiceCleanService.availability();
+    return { available, reason, state: 'none', phase: null, progress: 0, cleanedMediaUrl: null };
+  }
+  return voiceCleanStatusPayload(await voiceCleanService.status({ sourcePath }));
+});
+ipcMain.handle(IPC_CHANNELS.VOICE_CLEAN_START, async (event, payload = {}) => {
+  const sourcePath = await voiceCleanSourceFrom(payload);
+  if (!sourcePath) return { error: { code: 'invalid-source', message: 'This project has no recording sound to clean.' } };
+  try {
+    await voiceCleanService.clean({
+      sourcePath,
+      onProgress: (progress) => {
+        if (!event.sender.isDestroyed()) event.sender.send(IPC_CHANNELS.VOICE_CLEAN_PROGRESS, progress);
+      },
+    });
+    return { status: voiceCleanStatusPayload(await voiceCleanService.status({ sourcePath })) };
+  } catch (err) {
+    return { error: { code: err?.code ?? 'failed', message: err?.message ?? String(err) } };
+  }
+});
+ipcMain.handle(IPC_CHANNELS.VOICE_CLEAN_CANCEL, async (_event, payload = {}) => {
+  const sourcePath = await voiceCleanSourceFrom(payload);
+  return { cancelled: sourcePath ? voiceCleanService.cancel({ sourcePath }) : false };
+});
 ipcMain.handle(IPC_CHANNELS.CLIP_VISUALS_GET, async (_event, payload = {}) => {
   const { projectPath, sourcePath, kind, durationSec, targetTiles, targetWidthPx, startSec, spanSec } = payload;
   if (typeof projectPath !== 'string' || !projectPath) throw new Error('clip-visuals: projectPath required');
@@ -1826,6 +1983,27 @@ ipcMain.handle(IPC_CHANNELS.EXPORT_CANCEL, () => {
   return { cancelled: true };
 });
 
+// The rough-cut MCP's export_styled: one styled export with the job's options, no
+// window, then quit. The job file names the project, output and options; the
+// result is written next to it as <job>.result.json.
+async function runAgentExportFromEnv() {
+  const jobPath = process.env.ROUGH_CUT_AGENT_EXPORT_JOB;
+  const resultPath = `${jobPath}.result.json`;
+  const startedAt = Date.now();
+  try {
+    const job = JSON.parse(await readFile(jobPath, 'utf8'));
+    const { runAgentExportJob } = await import('./agent-export-job.mjs');
+    const done = await runAgentExportJob(job, { openProjectFile, exportProjectToMp4, runCappedFfmpeg, rm });
+    await writeFile(resultPath, `${JSON.stringify({ ok: true, ...done, durationMs: Date.now() - startedAt }, null, 2)}\n`);
+  } catch (err) {
+    process.exitCode = 1;
+    await writeFile(resultPath, `${JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }, null, 2)}\n`).catch(() => undefined);
+  } finally {
+    app.quit();
+    setTimeout(() => app.exit(process.exitCode ?? 0), 1000).unref?.();
+  }
+}
+
 async function runMainProcessHeadlessExportSmoke() {
   const resultPath = process.env.ROUGH_CUT_HEADLESS_EXPORT_SMOKE_RESULT_PATH;
   const projectPath = process.env.ROUGH_CUT_HEADLESS_EXPORT_SMOKE_PROJECT_PATH;
@@ -1886,7 +2064,13 @@ async function resolveDockStartupProject(explicitProjectPath) {
 }
 
 app.whenReady().then(() => {
-  installReleaseServices({ app, Menu, dialog, BrowserWindow, ipcMain, channels: IPC_CHANNELS, isBusy: () => Boolean(activeRecordingFinalizePromise || activeExportController || ['recording', 'paused', 'starting', 'stopping', 'finishing'].includes(recordingSession.status().state)) });
+  const support = installSupportServices({ app, ipcMain, channels: IPC_CHANNELS, desktopCapturer,
+    getPermissions: () => process.platform === 'darwin' ? readMacPermissions(systemPreferences, isUiohookAvailable) : { screen: 'not-applicable', microphone: 'unknown', camera: 'unknown', accessibility: 'not-applicable' },
+    getDevices: async () => { const [cameras, microphones] = await Promise.all([listCameraSources(), listMicSources()]); return { cameras, microphones }; },
+    getClaude: () => inspectClaudeSubscription({ binary: resolveClaudeBinary() }),
+    getTranscription: async () => { await recordingTranscriptionBridgePromise; return transcriptionDiagnostics; },
+    getRecording: () => recordingSession.status(), recordingsDir, runtimeLogPath, shell, dialog, BrowserWindow });
+  installReleaseServices({ app, Menu, dialog, BrowserWindow, ipcMain, support, channels: IPC_CHANNELS, isBusy: () => Boolean(activeRecordingFinalizePromise || activeExportController || ['recording', 'paused', 'starting', 'stopping', 'finishing'].includes(recordingSession.status().state)) });
   recordDockProvenance();
   registerMediaProtocol();
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
@@ -1894,6 +2078,10 @@ app.whenReady().then(() => {
   });
   if (process.env.ROUGH_CUT_HEADLESS_EXPORT_SMOKE_RESULT_PATH) {
     void runMainProcessHeadlessExportSmoke();
+    return;
+  }
+  if (process.env.ROUGH_CUT_AGENT_EXPORT_JOB) {
+    void runAgentExportFromEnv();
     return;
   }
   const requestedProjectPath = process.env.ROUGH_CUT_PLAYBACK_PROJECT_PATH || process.env.ROUGH_CUT_UI_SMOKE_PROJECT_PATH || null;

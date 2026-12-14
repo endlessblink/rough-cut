@@ -1,10 +1,28 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const IPC_CHANNELS = {
+  SUPPORT_STATUS: 'support:status',
+  SUPPORT_SCREEN_THUMBNAIL: 'support:screen-thumbnail',
+  SUPPORT_SAVE_SELF_CHECK: 'support:save-self-check',
+  SUPPORT_CREATE_REPORT: 'support:create-report',
+  SUPPORT_REPORT_PROBLEM: 'support:report-problem',
+  SUPPORT_OPEN: 'support:open',
   CLAUDE_CONNECTION_STATUS: 'claude:connection-status',
   CLAUDE_CONNECTION_SETUP: 'claude:connection-setup',
   UPDATE_STATUS: 'update:status',
   UPDATE_INSTALL: 'update:install',
+  // Dev-only (Noam's own dock copy): add outside clips, record camera takes.
+  // Main registers the DEV_* handlers only when the local dev switch is on.
+  DEV_FEATURES_STATUS: 'dev:features-status',
+  DEV_INSERT_PICK: 'dev:insert-pick',
+  DEV_INSERT_PREPARE: 'dev:insert-prepare',
+  DEV_INSERT_PROGRESS: 'dev:insert-progress',
+  DEV_TAKE_BEGIN: 'dev:take-begin',
+  DEV_TAKE_CHUNK: 'dev:take-chunk',
+  DEV_TAKE_FINISH: 'dev:take-finish',
+  DEV_TAKE_CANCEL: 'dev:take-cancel',
+  DEV_AGENT_EDITS_GET: 'dev:agent-edits-get',
+  DEV_AGENT_EDITS_RESOLVE: 'dev:agent-edits-resolve',
   UPDATE_CHECK: 'update:check',
   ABOUT_OPEN: 'about:open',
   APP_GET_VERSION: 'app:get-version',
@@ -35,6 +53,10 @@ const IPC_CHANNELS = {
   STABILIZATION_CANCEL: 'stabilization:cancel',
   STABILIZATION_PROGRESS: 'stabilization:progress',
   STABILIZATION_SUPPORT: 'stabilization:support',
+  VOICE_CLEAN_STATUS: 'voice-clean:status',
+  VOICE_CLEAN_START: 'voice-clean:start',
+  VOICE_CLEAN_CANCEL: 'voice-clean:cancel',
+  VOICE_CLEAN_PROGRESS: 'voice-clean:progress',
   EXPORT_PICK_OUTPUT_PATH: 'export:pick-output-path',
   EXPORT_START: 'export:start',
   EXPORT_CANCEL: 'export:cancel',
@@ -50,6 +72,7 @@ const IPC_CHANNELS = {
   RECORDING_AUDIO_PREVIEW_LEVEL: 'recording:audio-preview-level',
   RECORDING_GET_DISPLAYS: 'recording:get-displays',
   RECORDING_GET_PREFLIGHT_STATUS: 'recording:get-preflight-status',
+  RECORDING_OPEN_PERMISSION_SETTINGS: 'recording:open-permission-settings',
   RECORDING_SELECT_CAPTURE_REGION: 'recording:select-capture-region',
   RECORDING_START: 'recording:start',
   RECORDING_STOP: 'recording:stop',
@@ -96,6 +119,16 @@ const IPC_CHANNELS = {
 };
 
 contextBridge.exposeInMainWorld('roughCut', {
+  supportStatus: () => ipcRenderer.invoke(IPC_CHANNELS.SUPPORT_STATUS),
+  supportScreenThumbnail: () => ipcRenderer.invoke(IPC_CHANNELS.SUPPORT_SCREEN_THUMBNAIL),
+  saveSelfCheck: (checks) => ipcRenderer.invoke(IPC_CHANNELS.SUPPORT_SAVE_SELF_CHECK, checks),
+  supportCreateReport: () => ipcRenderer.invoke(IPC_CHANNELS.SUPPORT_CREATE_REPORT),
+  reportProblem: () => ipcRenderer.invoke(IPC_CHANNELS.SUPPORT_REPORT_PROBLEM),
+  onSupportOpen: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on(IPC_CHANNELS.SUPPORT_OPEN, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.SUPPORT_OPEN, listener);
+  },
   getVersion: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_VERSION),
   getRuntimeLogPath: () => ipcRenderer.invoke(IPC_CHANNELS.APP_GET_RUNTIME_LOG_PATH),
   openEditor: (projectPath) => ipcRenderer.invoke(IPC_CHANNELS.APP_OPEN_EDITOR, projectPath),
@@ -129,6 +162,7 @@ contextBridge.exposeInMainWorld('roughCut', {
   },
   getDisplays: () => ipcRenderer.invoke(IPC_CHANNELS.RECORDING_GET_DISPLAYS),
   getRecordingPreflightStatus: (options) => ipcRenderer.invoke(IPC_CHANNELS.RECORDING_GET_PREFLIGHT_STATUS, options),
+  openPermissionSettings: (kind) => ipcRenderer.invoke(IPC_CHANNELS.RECORDING_OPEN_PERMISSION_SETTINGS, kind ?? 'screen'),
   selectCaptureRegion: (options) => ipcRenderer.invoke(IPC_CHANNELS.RECORDING_SELECT_CAPTURE_REGION, options),
   startRecording: (options) => ipcRenderer.invoke(IPC_CHANNELS.RECORDING_START, options),
   stopRecording: () => ipcRenderer.invoke(IPC_CHANNELS.RECORDING_STOP),
@@ -181,6 +215,22 @@ contextBridge.exposeInMainWorld('roughCut', {
     return () => ipcRenderer.removeListener(IPC_CHANNELS.UPDATE_STATUS, listener);
   },
   installUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL),
+  // Dev-only bridge. The handlers exist only when the dev switch is on; with it off
+  // every call is refused by main and the status says so.
+  getDevFeatures: () => ipcRenderer.invoke(IPC_CHANNELS.DEV_FEATURES_STATUS),
+  devPickInsert: () => ipcRenderer.invoke(IPC_CHANNELS.DEV_INSERT_PICK),
+  devPrepareInsert: (payload) => ipcRenderer.invoke(IPC_CHANNELS.DEV_INSERT_PREPARE, payload),
+  onDevInsertProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on(IPC_CHANNELS.DEV_INSERT_PROGRESS, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.DEV_INSERT_PROGRESS, listener);
+  },
+  devTakeBegin: (payload) => ipcRenderer.invoke(IPC_CHANNELS.DEV_TAKE_BEGIN, payload),
+  devTakeChunk: (id, chunk) => ipcRenderer.invoke(IPC_CHANNELS.DEV_TAKE_CHUNK, id, chunk),
+  devTakeFinish: (payload) => ipcRenderer.invoke(IPC_CHANNELS.DEV_TAKE_FINISH, payload),
+  devTakeCancel: (id) => ipcRenderer.invoke(IPC_CHANNELS.DEV_TAKE_CANCEL, id),
+  devGetAgentEdits: (payload) => ipcRenderer.invoke(IPC_CHANNELS.DEV_AGENT_EDITS_GET, payload),
+  devResolveAgentEdits: (payload) => ipcRenderer.invoke(IPC_CHANNELS.DEV_AGENT_EDITS_RESOLVE, payload),
   checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
   onAboutOpen: (callback) => {
     const listener = () => callback();
@@ -234,6 +284,14 @@ contextBridge.exposeInMainWorld('roughCut', {
     const listener = (_event, progress) => callback(progress);
     ipcRenderer.on(IPC_CHANNELS.STABILIZATION_PROGRESS, listener);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.STABILIZATION_PROGRESS, listener);
+  },
+  getVoiceCleanStatus: (payload) => ipcRenderer.invoke(IPC_CHANNELS.VOICE_CLEAN_STATUS, payload),
+  startVoiceClean: (payload) => ipcRenderer.invoke(IPC_CHANNELS.VOICE_CLEAN_START, payload),
+  cancelVoiceClean: (payload) => ipcRenderer.invoke(IPC_CHANNELS.VOICE_CLEAN_CANCEL, payload),
+  onVoiceCleanProgress: (callback) => {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on(IPC_CHANNELS.VOICE_CLEAN_PROGRESS, listener);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.VOICE_CLEAN_PROGRESS, listener);
   },
   exportProject: (payload) => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_START, payload),
   cancelExport: () => ipcRenderer.invoke(IPC_CHANNELS.EXPORT_CANCEL),
