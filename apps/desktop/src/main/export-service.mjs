@@ -19,6 +19,7 @@ import {
 } from '../shared/censor-regions.mjs';
 import { timelineJoinFadeFrames } from '../shared/timeline-audio-envelope.mjs';
 import { buildGraphicsOverlayArgs, planGraphicsOverlay } from './graphics-export.mjs';
+import { writeAlphaOverlays } from './alpha-overlay.mjs';
 import { buildCaptionsAss, getCaptions } from '../shared/captions.mjs';
 import { writeCaptionFiles } from './caption-files.mjs';
 import { levelQuietExport } from './export-leveling.mjs';
@@ -94,6 +95,10 @@ export function buildGraphicsFailureResult({ styledResult, error, expected }) {
  * otherwise). Exports that are already loud enough, plain file copies and cancelled exports are not touched.
  */
 export async function exportProjectToMp4(options = {}) {
+  // TASK-268: overlay files are named after the export the user picked, never a working name of a later pass.
+  if (options.alphaOverlays?.formats?.length) {
+    options = { ...options, alphaOverlays: { ...options.alphaOverlays, beside: options.alphaOverlays.beside ?? options.outputPath } };
+  }
   // Clean voice: with Amount > 0 and a fresh cleaned file, every export path
   // runs on a stand-in recording (same video stream, preview-equal mixed sound).
   const voiceClean = await planVoiceCleanExport({ project: options.project }).catch(() => null);
@@ -266,6 +271,7 @@ export async function exportProjectToMp4Core({
   preparedStabilizationTransforms = null,
   resolveStabilizationTransforms = null,
   renderGraphicFrames = null,
+  alphaOverlays = null,
 } = {}) {
   const exportMode = normalizeExportMode(mode);
   const scope = normalizeExportScope(exportScope);
@@ -370,6 +376,7 @@ export async function exportProjectToMp4Core({
         onComplete: () => onProgress({ phase: 'complete', progress: 1 }),
         signal,
         renderGraphicFrames,
+        alphaOverlays,
       });
       await rm(styledTarget, { force: true });
       return { ...overlaid, outputPath, graphicsExpected: graphicsPlan.length };
@@ -3498,7 +3505,7 @@ export function memoryCappedCommand(command, args, platform = process.platform) 
  * to PNG frames with the preview's own page, then one ffmpeg overlay per
  * graphic. Replaces the output file only when the pass succeeds.
  */
-async function overlayGraphicsOnExport({ styledResult, outputPath, inputPath = outputPath, items, fps, onProgress, onComplete = () => undefined, signal, renderGraphicFrames }) {
+async function overlayGraphicsOnExport({ styledResult, outputPath, inputPath = outputPath, items, fps, onProgress, onComplete = () => undefined, signal, renderGraphicFrames, alphaOverlays = null }) {
   const render = renderGraphicFrames ?? (await import('./graphics-frame-renderer.mjs')).renderGraphicFrames;
   const size = await probeVideoSize(inputPath, signal);
   if (!size) throw new Error('Could not read the exported video size to place graphics.');
@@ -3544,9 +3551,19 @@ async function overlayGraphicsOnExport({ styledResult, outputPath, inputPath = o
     await copyFile(overlaidPath, finishing);
     await rename(finishing, outputPath);
     const exported = await stat(outputPath);
+    // TASK-268: each graphic also as its own see-through overlay video, from the frames rendered above.
+    const overlays = alphaOverlays?.formats?.length
+      ? await writeAlphaOverlays({ items, framesRoot: workDir, beside: alphaOverlays.beside ?? outputPath, formats: alphaOverlays.formats, run, signal })
+      : null;
+    if (overlays?.errors.length) console.error('[export] some graphic overlay files could not be written', overlays.errors);
     onProgress(1);
     onComplete();
-    return { ...styledResult, bytes: exported.size, graphicsCount: items.length };
+    return {
+      ...styledResult,
+      bytes: exported.size,
+      graphicsCount: items.length,
+      ...(overlays ? { alphaOverlayFiles: overlays.files, alphaOverlayErrors: overlays.errors, alphaOverlaysCancelled: overlays.cancelled === true } : {}),
+    };
   } finally {
     await rm(workDir, { recursive: true, force: true });
   }
