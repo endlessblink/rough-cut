@@ -4,6 +4,7 @@
 // Single entry point: analyzeProject(...) -> AiAnalysis.
 
 import { CLAUDE_MISSING_REASON, askClaudeForJson, resolveClaudeBinary } from './claude-cli.mjs';
+import { detectFillerCuts } from '../shared/filler-words.mjs';
 
 const ANALYSIS_SCHEMA = Object.freeze({
   type: 'object',
@@ -153,6 +154,29 @@ export function silenceCutSuggestions(silenceCuts, fps) {
   }));
 }
 
+/**
+ * TASK-138: filler words ("um", "אממ") from the project's word-timed transcript, as cut suggestions in the
+ * analysis frame rate (the transcript keeps its own). Like silences, they are always offered.
+ */
+export function fillerCutSuggestions(project, fps) {
+  const document = project?.document ?? project;
+  const words = document?.transcript?.words;
+  if (!Array.isArray(words) || words.length === 0) return [];
+  const transcriptFps = Number.isFinite(document?.transcription?.fps) && document.transcription.fps > 0 ? document.transcription.fps : fps;
+  const scale = Number.isFinite(fps) && fps > 0 && transcriptFps > 0 ? fps / transcriptFps : 1;
+  const stamp = Date.now();
+  return detectFillerCuts(words, { fps: transcriptFps }).map((cut, i) => {
+    const said = cut.words.map((word) => String(word).replace(/[^\p{L}]/gu, '')).join(' ');
+    return {
+      kind: 'cut-range',
+      id: `ai-filler-${stamp}-${i}`,
+      startFrame: Math.round(cut.startFrame * scale),
+      endFrame: Math.round(cut.endFrame * scale),
+      rationale: `Filler word "${said}" — cut it.`,
+    };
+  });
+}
+
 function overlaps(a, b) {
   const shared = Math.min(a.endFrame, b.endFrame) - Math.max(a.startFrame, b.startFrame);
   return shared > 0.5 * Math.min(a.endFrame - a.startFrame, b.endFrame - b.startFrame);
@@ -179,11 +203,14 @@ export async function analyzeProject({ project, recordingDurationFrames, fps, si
     throw err;
   }
   const silenceSuggestions = silenceCutSuggestions(silenceCuts, fps);
+  const fillerSuggestions = fillerCutSuggestions(project, fps)
+    .filter((filler) => !silenceSuggestions.some((silence) => overlaps(filler, silence)));
+  const measured = [...silenceSuggestions, ...fillerSuggestions];
   const claudeSuggestions = toSuggestions(result.value)
-    .filter((s) => s.kind !== 'cut-range' || !silenceSuggestions.some((silence) => overlaps(s, silence)));
+    .filter((s) => s.kind !== 'cut-range' || !measured.some((cut) => overlaps(s, cut)));
   return {
     summary: typeof result.value?.summary === 'string' ? result.value.summary : '',
-    suggestions: [...silenceSuggestions, ...claudeSuggestions],
+    suggestions: [...measured, ...claudeSuggestions],
     generatedAt: new Date().toISOString(),
     model: 'claude-code',
   };
