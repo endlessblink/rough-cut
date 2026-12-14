@@ -381,3 +381,42 @@ export function buildCaptionsAss(cues, { width, height, fps = 30, settings = DEF
   }
   return `${lines.join('\n')}\n`;
 }
+
+// TASK-137: subtitle files beside the export (.srt / .vtt), from the same TIMELINE cues the burn-in uses.
+function subtitleTime(frame, fps, separator) {
+  const totalMs = Math.max(0, Math.round((frame / fps) * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor(totalSec / 60) % 60;
+  const s = totalSec % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}${separator}${String(ms).padStart(3, '0')}`;
+}
+
+function subtitleText(text) {
+  // A blank line would end the cue early in both formats; keep real line breaks only.
+  const clean = String(text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n');
+  // Same right-to-left embedding as the burned-in captions, so players order Hebrew lines correctly.
+  return captionTextDirection(clean) === 'rtl' ? `‫${clean}‬` : clean;
+}
+
+function subtitleCues(cues, fps) {
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : 30;
+  return (Array.isArray(cues) ? cues : [])
+    .filter((cue) => cue && typeof cue.text === 'string' && cue.text.trim() && Number.isFinite(cue.startFrame) && Number.isFinite(cue.endFrame) && cue.endFrame > cue.startFrame)
+    .map((cue) => ({ start: cue.startFrame, end: cue.endFrame, text: subtitleText(cue.text), rate }));
+}
+
+/** SubRip (.srt) text: numbered cues, HH:MM:SS,mmm times. `cues` are in TIMELINE frames. */
+export function buildCaptionsSrt(cues, { fps = 30 } = {}) {
+  return subtitleCues(cues, fps)
+    .map((cue, index) => `${index + 1}\n${subtitleTime(cue.start, cue.rate, ',')} --> ${subtitleTime(cue.end, cue.rate, ',')}\n${cue.text}\n\n`)
+    .join('');
+}
+
+/** WebVTT (.vtt) text: WEBVTT header, HH:MM:SS.mmm times. `cues` are in TIMELINE frames. */
+export function buildCaptionsVtt(cues, { fps = 30 } = {}) {
+  return `WEBVTT\n\n${subtitleCues(cues, fps)
+    .map((cue) => `${subtitleTime(cue.start, cue.rate, '.')} --> ${subtitleTime(cue.end, cue.rate, '.')}\n${cue.text}\n\n`)
+    .join('')}`;
+}
