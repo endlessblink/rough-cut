@@ -150,7 +150,7 @@ import { appError, errorStateCopy, type AppError } from './app-error-copy.mjs';
 import { EMPTY_EDIT_HISTORY, recordEdit, redoEdit, undoEdit, type EditHistory } from './edit-history.mjs';
 import { planWaveformTiles } from './waveform-tiles.mjs';
 import { contentWidthPx, resolvePixelsPerFrame, scrollLeftForPlayheadFollow, stepScrollLeftTowardTarget, zoomStep, MAX_PIXELS_PER_FRAME } from './timeline-viewport.mjs';
-import { isTypingTarget } from './keyboard.mjs';
+import { isTypingTarget, shortcutLetter } from './keyboard.mjs';
 import { buildEditorDebugDump, isDebugDumpShortcut } from './debug-dump.mjs';
 
 declare global {
@@ -1515,7 +1515,7 @@ function RoughCutApp() {
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isEditableShortcutTarget(event.target) || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
+      if (isEditableShortcutTarget(event.target) || !(event.metaKey || event.ctrlKey) || shortcutLetter(event) !== 'z') return;
       event.preventDefault();
       if (event.shiftKey) redoProjectEdit();
       else undoProjectEdit();
@@ -5654,7 +5654,7 @@ function ProjectPreview({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isEditableShortcutTarget(event.target) || event.repeat) return;
       const maxTimeSec = effectiveRecording ? effectiveRecording.duration / (effectiveRecording.fps || 30) : 0;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e') {
+      if ((event.metaKey || event.ctrlKey) && shortcutLetter(event) === 'e') {
         event.preventDefault();
         exportWithResolvedPreviewLayout(exportMode);
         return;
@@ -5672,7 +5672,7 @@ function ProjectPreview({
       } else if (event.key === ']') {
         event.preventDefault();
         setTrimEndToPlayhead();
-      } else if (event.key.toLowerCase() === 's') {
+      } else if (shortcutLetter(event) === 's') {
         event.preventDefault();
         void splitAtPlayhead();
       }
@@ -9151,14 +9151,14 @@ export function LegacyVideoPreview({
       }
       const video = videoRef.current;
       if (!video) return;
-      if (event.key.toLowerCase() === 'k') {
+      if (shortcutLetter(event) === 'k') {
         event.preventDefault();
         video.pause();
         cameraVideoRef.current?.pause();
-      } else if (event.key.toLowerCase() === 'l') {
+      } else if (shortcutLetter(event) === 'l') {
         event.preventDefault();
         void playAtRate(Math.min(4, video.playbackRate >= 1 ? video.playbackRate + 0.5 : 1));
-      } else if (event.key.toLowerCase() === 'j') {
+      } else if (shortcutLetter(event) === 'j') {
         event.preventDefault();
         void playAtRate(Math.max(0.25, video.playbackRate - 0.5));
       }

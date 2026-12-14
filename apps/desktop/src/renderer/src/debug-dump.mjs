@@ -1,10 +1,10 @@
 // TASK-228: Ctrl/Cmd+Shift+D in Recording edit saves what the editor holds right now (document, playhead,
 // selection, playback state) as JSON beside the project, through the main process's debug-dump channel.
-import { isTypingTarget } from './keyboard.mjs';
+import { isTypingTarget, shortcutLetter } from './keyboard.mjs';
 
 export function isDebugDumpShortcut(event) {
   if (!event || isTypingTarget(event.target)) return false;
-  return Boolean((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && String(event.key).toLowerCase() === 'd');
+  return Boolean((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && shortcutLetter(event) === 'd');
 }
 
 export function buildEditorDebugDump({

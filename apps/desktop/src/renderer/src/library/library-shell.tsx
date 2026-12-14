@@ -17,6 +17,7 @@ import { CaretDown as PhosphorCaretDown, Clock as PhosphorClock, MagnifyingGlass
 import { formatDuration, formatRelativeTime } from './format';
 import { formatProjectName } from './project-name.mjs';
 import { ProjectsFolderRow } from './projects-folder-row';
+import { shortcutLetter } from '../keyboard.mjs';
 
 const SIZE_STEPS: ReadonlyArray<SizeStep> = ['S', 'M', 'L'];
 
@@ -278,7 +279,7 @@ export function LibraryShell({
         setSelectMode(false);
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a' && orderedPaths.length > 0) {
+      if ((event.metaKey || event.ctrlKey) && shortcutLetter(event) === 'a' && orderedPaths.length > 0) {
         event.preventDefault();
         setSelection(selectAll(orderedPaths));
       }
