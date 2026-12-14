@@ -76,7 +76,7 @@ test('writing overlays: every graphic in every format; a failed one is reported 
   const calls = [];
   const run = async (command, args) => {
     calls.push(args.at(-1));
-    return args.at(-1).endsWith('b.mov') ? { code: 1, stderr: 'no space left' } : { code: 0, stderr: '' };
+    return args.at(-1).endsWith('b.part.mov') ? { code: 1, stderr: 'no space left' } : { code: 0, stderr: '' };
   };
   const result = await writeAlphaOverlays({
     items: [{ id: 'a', fps: 30 }, { id: 'b', fps: 30 }],
@@ -84,15 +84,16 @@ test('writing overlays: every graphic in every format; a failed one is reported 
     beside: '/out/talk.mp4',
     formats: ['webm', 'prores'],
     run,
+    ...fakeFs(),
   });
-  assert.deepEqual(calls, ['/out/talk.graphic-a.webm', '/out/talk.graphic-a.mov', '/out/talk.graphic-b.webm', '/out/talk.graphic-b.mov']);
+  assert.deepEqual(calls, ['/out/talk.graphic-a.part.webm', '/out/talk.graphic-a.part.mov', '/out/talk.graphic-b.part.webm', '/out/talk.graphic-b.part.mov']);
   assert.deepEqual(result.files.map((f) => f.path), ['/out/talk.graphic-a.webm', '/out/talk.graphic-a.mov', '/out/talk.graphic-b.webm']);
   assert.equal(result.errors.length, 1);
-  assert.match(result.errors[0], /b\.mov.*no space left/);
+  assert.match(result.errors[0], /graphic-b\.mov.*no space left/);
 });
 
 test('no formats asked for: nothing is written', async () => {
-  const result = await writeAlphaOverlays({ items: [{ id: 'a', fps: 30 }], framesRoot: '/w', beside: '/o/t.mp4', formats: [], run: async () => assert.fail('ran') });
+  const result = await writeAlphaOverlays({ items: [{ id: 'a', fps: 30 }], framesRoot: '/w', beside: '/o/t.mp4', formats: [], run: async () => assert.fail('ran'), ...fakeFs() });
   assert.deepEqual(result, { files: [], errors: [] });
 });
 
@@ -100,4 +101,61 @@ test('the graphics pass writes the overlays from the frames it already rendered,
   const source = await readFile(new URL('./export-service.mjs', import.meta.url), 'utf8');
   assert.match(source, /await writeAlphaOverlays\(\{[^}]*framesRoot: workDir/);
   assert.match(source, /alphaOverlays: \{ \.\.\.options\.alphaOverlays, beside: options\.alphaOverlays\.beside \?\? options\.outputPath \}/);
+});
+
+function fakeFs() {
+  const log = [];
+  return { log, rename: async (from, to) => log.push(`rename ${from} -> ${to}`), rm: async (path) => log.push(`rm ${path}`) };
+}
+
+test('an unknown format never throws (that would cost the main export its graphics): it is reported', async () => {
+  const fs = fakeFs();
+  const result = await writeAlphaOverlays({ items: [{ id: 'a', fps: 30 }], framesRoot: '/w', beside: '/o/t.mp4', formats: ['mov', 'webm'], run: async () => ({ code: 0 }), ...fs });
+  assert.deepEqual(result.files.map((f) => f.path), ['/o/t.graphic-a.webm']);
+  assert.equal(result.errors.length, 1);
+  assert.match(result.errors[0], /mov/);
+});
+
+test('each file is written under a working name and appears under its real name only when complete', async () => {
+  const fs = fakeFs();
+  const outputs = [];
+  await writeAlphaOverlays({
+    items: [{ id: 'a', fps: 30 }, { id: 'b', fps: 30 }], framesRoot: '/w', beside: '/o/t.mp4', formats: ['webm'],
+    run: async (command, args) => { outputs.push(args.at(-1)); return args.at(-1).includes('graphic-b') ? { code: 1, stderr: 'boom' } : { code: 0 }; },
+    ...fs,
+  });
+  assert.ok(outputs.every((path) => path.includes('.part')), 'ffmpeg never writes the final name');
+  assert.ok(!outputs.includes('/o/t.graphic-a.webm'));
+  assert.deepEqual(fs.log, [`rename ${outputs[0]} -> /o/t.graphic-a.webm`, `rm ${outputs[1]}`]);
+});
+
+test('cancelling stops the rest, removes the unfinished file and says so', async () => {
+  const fs = fakeFs();
+  let runs = 0;
+  const result = await writeAlphaOverlays({
+    items: [{ id: 'a', fps: 30 }, { id: 'b', fps: 30 }], framesRoot: '/w', beside: '/o/t.mp4', formats: ['webm'],
+    run: async () => { runs += 1; return { cancelled: true }; },
+    ...fs,
+  });
+  assert.equal(runs, 1);
+  assert.equal(result.cancelled, true);
+  assert.match(fs.log[0], /^rm .*\.part/);
+});
+
+test('two graphics whose names clean up the same get separate files', async () => {
+  const result = await writeAlphaOverlays({
+    items: [{ id: 'a.b', fps: 30 }, { id: 'a_b', fps: 30 }], framesRoot: '/w', beside: '/o/t.mp4', formats: ['webm'],
+    run: async () => ({ code: 0 }), ...fakeFs(),
+  });
+  assert.deepEqual(result.files.map((f) => f.path), ['/o/t.graphic-a_b.webm', '/o/t.graphic-a_b-2.webm']);
+});
+
+test('frames are read from 000000, as the renderer writes them', () => {
+  const args = buildAlphaOverlayArgs({ framePattern: '/f/%06d.png', fps: 30, outputPath: '/o/a.webm', format: 'webm' });
+  assert.deepEqual(args.slice(args.indexOf('-start_number'), args.indexOf('-start_number') + 2), ['-start_number', '0']);
+});
+
+test('the export passes a cancelled overlay step on', async () => {
+  const source = await readFile(new URL('./export-service.mjs', import.meta.url), 'utf8');
+  assert.match(source, /alphaOverlaysCancelled: overlays\.cancelled === true/);
 });

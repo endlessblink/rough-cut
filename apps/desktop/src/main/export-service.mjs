@@ -3557,7 +3557,7 @@ async function overlayGraphicsOnExport({ styledResult, outputPath, inputPath = o
       ...styledResult,
       bytes: exported.size,
       graphicsCount: items.length,
-      ...(overlays ? { alphaOverlayFiles: overlays.files, alphaOverlayErrors: overlays.errors } : {}),
+      ...(overlays ? { alphaOverlayFiles: overlays.files, alphaOverlayErrors: overlays.errors, alphaOverlaysCancelled: overlays.cancelled === true } : {}),
     };
   } finally {
     await rm(workDir, { recursive: true, force: true });
