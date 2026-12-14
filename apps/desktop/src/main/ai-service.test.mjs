@@ -54,6 +54,31 @@ test('the prompt carries the recording signals and bounds', () => {
   assert.match(prompt, /endFrame <= 90/);
 });
 
+test('filler words in the transcript are offered as cuts, at the analysis frame rate, without repeating silences or Claude', async () => {
+  const { analyzeProject } = await import('./ai-service.mjs');
+  const ask = async () => ({ ok: true, value: { summary: 's', zoomMarkers: [], cutRanges: [
+    { startFrame: 61, endFrame: 119, rationale: 'Claude saw the same um' },
+    { startFrame: 3000, endFrame: 3100, rationale: 'retake' },
+  ] } });
+  const word = (text, startFrame, endFrame) => ({ word: text, startFrame, endFrame, confidence: 0.9 });
+  const project = { document: { assets: [],
+    // Transcribed at 15 fps, analysed at 30: frames double.
+    transcription: { fps: 15 },
+    transcript: { words: [word('So', 0, 20), word('um,', 30, 60), word('right', 61, 80), word('אממ', 700, 760), word('ok', 800, 810)] } } };
+  const result = await analyzeProject({ project, recordingDurationFrames: 10680, fps: 30,
+    silenceCuts: [{ startFrame: 1400, endFrame: 1530, silenceSec: 4.3 }], ask });
+  const cuts = result.suggestions.filter((s) => s.kind === 'cut-range');
+  assert.deepEqual(cuts.map((c) => [c.startFrame, c.endFrame]), [[1400, 1530], [60, 120], [3000, 3100]]);
+  assert.match(cuts[1].rationale, /Sounds like a filler \("um"\)/);
+});
+
+test('without a transcript the analysis is exactly as before', async () => {
+  const { analyzeProject } = await import('./ai-service.mjs');
+  const ask = async () => ({ ok: true, value: { summary: 's', zoomMarkers: [], cutRanges: [] } });
+  const result = await analyzeProject({ project: { document: { assets: [] } }, recordingDurationFrames: 900, fps: 30, ask });
+  assert.deepEqual(result.suggestions, []);
+});
+
 test('measured silences are always offered as cuts, and Claude cuts that repeat them are dropped', async () => {
   const { analyzeProject } = await import('./ai-service.mjs');
   const ask = async () => ({ ok: true, value: { summary: 's', title: 't', description: 'd', zoomMarkers: [], cutRanges: [
