@@ -19,6 +19,7 @@ import {
 import { timelineJoinFadeFrames } from '../shared/timeline-audio-envelope.mjs';
 import { buildGraphicsOverlayArgs, planGraphicsOverlay } from './graphics-export.mjs';
 import { buildCaptionsAss, getCaptions } from '../shared/captions.mjs';
+import { writeCaptionFiles } from './caption-files.mjs';
 import { levelQuietExport } from './export-leveling.mjs';
 import { buildVoiceCleanMixSourceArgs, planVoiceCleanExport, withPrimaryRecordingPath } from './voice-clean-export.mjs';
 import { buildBackgroundGridFilter, isBackgroundGridOn } from '../shared/background-grid.mjs';
@@ -169,13 +170,14 @@ async function exportProjectToMp4WithCaptions(options = {}) {
     await rm(working, { force: true });
     if (burned.cancelled) return createCancelledExportResult({ outputPath, sourcePath: core?.sourcePath });
     onProgress({ phase: 'complete', progress: 1 });
-    return { ...core, outputPath, bytes: burned.bytes, captionCount: plan.cues.length };
+    return attachCaptionFiles({ ...core, outputPath, bytes: burned.bytes, captionCount: plan.cues.length }, { outputPath, plan, formats: options.captionFiles });
   } catch (error) {
     // The video without captions is complete: keep it under the real name, but say so.
     console.error('[export] the captions could not be added; the export has none', error);
     await rename(working, outputPath);
     onProgress({ phase: 'complete', progress: 1 });
-    return { ...core, outputPath, captionCount: 0, captionError: String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 300) };
+    // The video has no burned-in lines, so the subtitle files are the only captions: still write them.
+    return attachCaptionFiles({ ...core, outputPath, captionCount: 0, captionError: String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 300) }, { outputPath, plan, formats: options.captionFiles });
   }
 }
 
@@ -3626,4 +3628,18 @@ function spawnProcess(command, args, { onStdout = () => undefined, signal = null
       resolve({ code, stdout, stderr, cancelled });
     });
   });
+}
+
+/**
+ * TASK-137: with `captionFiles` (e.g. ['srt', 'vtt']) the export also leaves subtitle files beside the
+ * video, timed like the burned-in lines. The video is already complete, so a failure here only says so.
+ */
+export async function attachCaptionFiles(result, { outputPath, plan, formats } = {}) {
+  if (!plan || !Array.isArray(formats) || formats.length === 0) return result;
+  try {
+    return { ...result, captionFiles: await writeCaptionFiles({ outputPath, cues: plan.cues, fps: plan.fps, formats }) };
+  } catch (error) {
+    console.error('[export] the subtitle files could not be written', error);
+    return { ...result, captionFiles: [], captionFilesError: String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 300) };
+  }
 }
