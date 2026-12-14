@@ -150,7 +150,8 @@ import { appError, errorStateCopy, type AppError } from './app-error-copy.mjs';
 import { EMPTY_EDIT_HISTORY, recordEdit, redoEdit, undoEdit, type EditHistory } from './edit-history.mjs';
 import { planWaveformTiles } from './waveform-tiles.mjs';
 import { contentWidthPx, resolvePixelsPerFrame, scrollLeftForPlayheadFollow, stepScrollLeftTowardTarget, zoomStep, MAX_PIXELS_PER_FRAME } from './timeline-viewport.mjs';
-import { isTypingTarget } from './keyboard.mjs';
+import { isTypingTarget, shortcutLetter } from './keyboard.mjs';
+import { buildEditorDebugDump, isDebugDumpShortcut } from './debug-dump.mjs';
 
 declare global {
   interface Window {
@@ -165,6 +166,7 @@ declare global {
       setGraphicsStyle: (style: Record<string, unknown>) => Promise<any>;
       setWindowProfile: (profile: 'recording' | 'studio') => Promise<{ ok: boolean; profile?: string; bounds?: { x: number; y: number; width: number; height: number }; reason?: string }>;
       writePlaybackDebugReport: (report: Record<string, unknown>) => Promise<{ ok?: boolean; skipped?: boolean; path?: string; reason?: string }>;
+      saveDebugDump: (payload: { projectPath: string; dump: unknown }) => Promise<{ path: string }>;
       showItemInFolder: (path: string) => Promise<void>;
       getExportsDir: () => Promise<{ current: string; isDefault: boolean; defaultDir: string }>;
       chooseExportsDir: () => Promise<{ current: string; isDefault: boolean; defaultDir: string }>;
@@ -1513,7 +1515,7 @@ function RoughCutApp() {
 
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isEditableShortcutTarget(event.target) || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
+      if (isEditableShortcutTarget(event.target) || !(event.metaKey || event.ctrlKey) || shortcutLetter(event) !== 'z') return;
       event.preventDefault();
       if (event.shiftKey) redoProjectEdit();
       else undoProjectEdit();
@@ -4551,6 +4553,33 @@ function ProjectPreview({
   const [graphicLayoutDraft, setGraphicLayoutDraft] = React.useState<{ id: string; layout: GraphicLayout } | null>(null);
   const graphicsStageRef = React.useRef<HTMLDivElement | null>(null);
   const [selectedFramingId, setSelectedFramingId] = React.useState<string | null>(null);
+  // TASK-228: Ctrl/Cmd+Shift+D saves what the editor holds right now beside the project (.roughcut-debug/).
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!isDebugDumpShortcut(event) || !project?.path) return;
+      event.preventDefault();
+      void window.roughCut.saveDebugDump({ projectPath: project.path, dump: buildEditorDebugDump({
+        project,
+        currentTimeSec,
+        previewPlaying,
+        activeTool,
+        selection: {
+          screenClipIds: selectedScreenClipIds,
+          insertedClipId: selectedInsertedClipId,
+          inspector: inspectorSelection,
+          censorId: selectedCensorId,
+          captionId: selectedCaptionId,
+          graphicId: selectedGraphicId,
+          framingId: selectedFramingId,
+        },
+        playbackDebug: (window as unknown as Record<string, unknown>).__roughCutTimelinePlaybackDebug ?? null,
+      }) })
+        .then((saved) => console.info('[debug-dump] saved', saved?.path))
+        .catch((error) => console.error('[debug-dump] could not save', error));
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [project, currentTimeSec, previewPlaying, activeTool, selectedScreenClipIds, selectedInsertedClipId, inspectorSelection, selectedCensorId, selectedCaptionId, selectedGraphicId, selectedFramingId]);
   // Always the newest document, for handlers that await something slow before
   // writing. Following a censor takes tens of seconds, and the captured `project`
   // of the render that started it is stale by the time it finishes — writing that
@@ -5625,7 +5654,7 @@ function ProjectPreview({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isEditableShortcutTarget(event.target) || event.repeat) return;
       const maxTimeSec = effectiveRecording ? effectiveRecording.duration / (effectiveRecording.fps || 30) : 0;
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e') {
+      if ((event.metaKey || event.ctrlKey) && shortcutLetter(event) === 'e') {
         event.preventDefault();
         exportWithResolvedPreviewLayout(exportMode);
         return;
@@ -5643,7 +5672,7 @@ function ProjectPreview({
       } else if (event.key === ']') {
         event.preventDefault();
         setTrimEndToPlayhead();
-      } else if (event.key.toLowerCase() === 's') {
+      } else if (shortcutLetter(event) === 's') {
         event.preventDefault();
         void splitAtPlayhead();
       }
@@ -9122,14 +9151,14 @@ export function LegacyVideoPreview({
       }
       const video = videoRef.current;
       if (!video) return;
-      if (event.key.toLowerCase() === 'k') {
+      if (shortcutLetter(event) === 'k') {
         event.preventDefault();
         video.pause();
         cameraVideoRef.current?.pause();
-      } else if (event.key.toLowerCase() === 'l') {
+      } else if (shortcutLetter(event) === 'l') {
         event.preventDefault();
         void playAtRate(Math.min(4, video.playbackRate >= 1 ? video.playbackRate + 0.5 : 1));
-      } else if (event.key.toLowerCase() === 'j') {
+      } else if (shortcutLetter(event) === 'j') {
         event.preventDefault();
         void playAtRate(Math.max(0.25, video.playbackRate - 0.5));
       }

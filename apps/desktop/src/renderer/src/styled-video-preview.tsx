@@ -49,6 +49,7 @@ import { clipAudioGain, masterGain, previewNeedsLimiter, slotGain, type ClipGain
 import { boostLimiterCurve, MAX_COMBINED_GAIN } from '../../shared/audio-gain.mjs';
 import { shouldPublishTimelinePlayhead } from './timeline-playhead-publish.mjs';
 import { installPlayTracker, silenceAfterStop } from './preview-media-guard.mjs';
+import { shortcutLetter } from './keyboard.mjs';
 
 // Remember every element that plays so Stop can silence strays too (sound that kept playing after Stop until a restart).
 installPlayTracker();
@@ -3255,7 +3256,7 @@ export function StyledVideoPreview({
       }
       const video = videoRef.current;
       if (!video) return;
-      if (event.key.toLowerCase() === 'k') {
+      if (shortcutLetter(event) === 'k') {
         event.preventDefault();
         if (timeMode === 'timeline') {
           setInternalPlaying(false);
@@ -3264,12 +3265,12 @@ export function StyledVideoPreview({
         }
         pausePreviewVideo(video);
         cameraVideoRef.current?.pause();
-      } else if (event.key.toLowerCase() === 'l') {
+      } else if (shortcutLetter(event) === 'l') {
         event.preventDefault();
         // Step off the canonical rate, not the drift-nudged video.playbackRate.
         const baseRate = timelineRateRef.current;
         void playAtRate(Math.min(4, baseRate >= 1 ? baseRate + 0.5 : 1));
-      } else if (event.key.toLowerCase() === 'j') {
+      } else if (shortcutLetter(event) === 'j') {
         event.preventDefault();
         void playAtRate(Math.max(0.25, timelineRateRef.current - 0.5));
       }

@@ -65,7 +65,7 @@ test('recording editor derives both lane roots from canonical frame ranges', () 
 
 test('recording editor keeps Space for playback and does not let camera buttons swallow it', () => {
   assert.doesNotMatch(source, /closest\('input, textarea, select, button, \[contenteditable="true"\]\)/);
-  assert.match(source, /event\.key\.toLowerCase\(\) === 's'[\s\S]+splitAtPlayhead/);
+  assert.match(source, /shortcutLetter\(event\) === 's'[\s\S]+splitAtPlayhead/);
   assert.match(source, /if \(pendingSeekRef\.current !== null \|\| seekingRef\.current\)[\s\S]+await \(seekInFlightRef\.current \?\? flushPendingExternalSeek\(\)\)[\s\S]+await video\.play\(\)/);
   assert.match(source, /onSeeked=\{handleSeekSettled\}/);
 });
@@ -108,7 +108,7 @@ test('recording editor preserves the pre-template aspect for original restore', 
 
 test('recording editor supports exact point cuts by click and keyboard', () => {
   assert.match(source, /Math\.abs\(endFrame - startFrame\) < 2\)[\s\S]+onSplitAtFrame\?\.\(startFrame\)/);
-  assert.match(source, /event\.key\.toLowerCase\(\) === 's'[\s\S]+splitAtPlayhead/);
+  assert.match(source, /shortcutLetter\(event\) === 's'[\s\S]+splitAtPlayhead/);
   assert.match(source, /onSplitAtFrame=\{splitAtFrame\}/);
   assert.match(source, /aria-label="Split at playhead"[\s\S]+onClick=\{\(\) => void onSplitAtPlayhead\?\.\(\)\}/);
   assert.match(source, /aria-label="Restore original recording"/);
